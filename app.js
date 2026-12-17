@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id);
-let auth=null, credentials=null, catalog=[], busy=false;
+let auth=null, credentials=null, catalog=[], busy=false, previewItems=[];
 function log(s){$('logs').textContent=(new Date().toLocaleTimeString()+'  '+s+'\n'+$('logs').textContent).slice(0,14000);}
 async function api(title,method,body,ticket){
  const headers={'Content-Type':'application/json'};if(ticket)headers['X-Authorization']=ticket;
@@ -17,19 +17,30 @@ async function call(name,args={},retry=true){
  let r;try{r=await api(auth.title,'ExecuteCloudScript',{FunctionName:name,FunctionParameter:args,RevisionSelection:'Live'},auth.ticket);}catch(e){if(retry&&['InvalidSessionTicket','SessionTicketExpired','NotAuthenticated'].includes(e.code)){await login();return call(name,args,false);}throw e;}
  if(r.Error)throw Error(r.Error.Message||r.Error.Error||'CloudScript failed');if(r.FunctionResultTooLarge||!r.FunctionResult)throw Error('Missing CloudScript result');return r.FunctionResult;
 }
-function disconnect(){auth=null;credentials=null;catalog=[];$('tools').hidden=true;$('scriptSetup').hidden=true;$('logout').hidden=true;$('identity').textContent='';$('status').textContent='Offline';$('inventory').replaceChildren();$('inventoryOwner').textContent='Select a player to load items.';$('catalog').replaceChildren();}
+function disconnect(){auth=null;credentials=null;catalog=[];previewItems=[];$('preview').hidden=true;$('previewList').replaceChildren();$('previewState').textContent='Not loaded';$('tools').hidden=true;$('scriptSetup').hidden=true;$('logout').hidden=true;$('identity').textContent='';$('status').textContent='Offline';$('inventory').replaceChildren();$('inventoryOwner').textContent='Select a player to load items.';$('catalog').replaceChildren();}
 async function run(fn){if(busy)return;busy=true;document.querySelectorAll('button, input, select').forEach(b=>b.disabled=true);try{await fn();}catch(e){log('Error: '+e.message);}finally{busy=false;document.querySelectorAll('button, input, select').forEach(b=>b.disabled=false);}}
 function target(){const id=$('target').value.trim();if(!/^[0-9a-f]{1,32}$/i.test(id))throw Error('Enter a valid PlayFab player ID');return id;}
 function renderCatalog(){const q=$('search').value.toLowerCase(),sel=$('catalog');sel.replaceChildren();for(const item of catalog){if((item.name+' '+item.id).toLowerCase().includes(q)){const o=document.createElement('option');o.value=item.id;o.textContent=item.name+' · '+item.id;sel.append(o);}}}
 async function loadCatalog(){const data=await call('SS_Catalog');catalog=data.items||[];renderCatalog();log('Loaded '+catalog.length+' catalog items');}
 async function inventory(id){const data=await call('SS_Inventory',{target:id});const list=$('inventory');list.replaceChildren();$('inventoryOwner').textContent='Inventory: '+id;for(const item of data.items||[]){const li=document.createElement('li'),text=document.createElement('span'),button=document.createElement('button');text.textContent=item.name+' · '+item.id;button.textContent='Revoke';button.className='secondary';button.onclick=()=>run(async()=>{if(!confirm('Revoke '+item.name+' from '+id+'?'))return;const r=await call('SS_Revoke',{target:id,instance:item.instance},false);log(r.message);await inventory(id);});li.append(text,button);list.append(li);}if(!list.children.length){const li=document.createElement('li');li.textContent='No items in this catalog.';list.append(li);}}
+async function clientRead(method,body){
+ try{return await api(auth.title,method,body,auth.ticket);}catch(e){if(!['InvalidSessionTicket','SessionTicketExpired','NotAuthenticated'].includes(e.code))throw e;await login();return api(auth.title,method,body,auth.ticket);}
+}
+function renderPreview(){const q=$('previewSearch').value.trim().toLowerCase(), list=$('previewList');list.replaceChildren();const filtered=previewItems.filter(i=>(i.id+' '+i.name).toLowerCase().includes(q));for(const i of filtered.slice(0,500)){const li=document.createElement('li');li.textContent=i.name+' · '+i.id;list.append(li);}if(filtered.length>500){const li=document.createElement('li');li.textContent='Showing first 500 matches. Search to narrow results.';list.append(li);}}
+async function autoPreview(){
+ $('preview').hidden=false;previewItems=[];renderPreview();$('previewState').textContent='Loading DLC…';
+ try{const data=await clientRead('GetCatalogItems',{CatalogVersion:'DLC'});if(!Array.isArray(data.Catalog))throw Error('Catalog not returned');previewItems=data.Catalog.map(i=>({id:String(i.ItemId||''),name:String(i.DisplayName||i.ItemId||'')}));renderPreview();$('previewState').textContent=previewItems.length+' DLC items · read only';log('Automatically loaded '+previewItems.length+' DLC items via client API.');}
+ catch(e){$('previewState').textContent='DLC unavailable: '+e.message;log('DLC load failed: '+e.message);}
+}
+$('previewSearch').oninput=renderPreview;$('previewReload').onclick=()=>run(autoPreview);
 async function activate(){
  $('identity').textContent='Operator PlayFab ID: '+auth.id+' (not the recipient ID)';$('logout').hidden=false;$('scriptSetup').hidden=false;$('scriptOperator').textContent=auth.id;$('status').textContent='Session ready';
+ await autoPreview();
  try{const status=await call('SS_Status');$('status').textContent='Connected · '+status.catalog;$('tools').hidden=false;}
- catch(e){$('tools').hidden=true;$('status').textContent='Setup required';log('Operator ID: '+auth.id+'. Use Generate updated CloudScript below if setup is required. '+e.message);return;}
- log('Session ticket obtained automatically.');await loadCatalog();await inventory(target());
+ catch(e){$('tools').hidden=true;$('status').textContent='CloudScript not ready';log('Operator ID: '+auth.id+'. Live SS_Status check failed: '+e.message+'. DLC preview is independent; grants stay locked.');return;}
+ log('Session ticket obtained automatically.');await loadCatalog();if($('target').value.trim())await inventory(target());
 }
-$('loginForm').onsubmit=e=>{e.preventDefault();run(async()=>{const t=titleId();target();disconnect();credentials=getSaved(t);if(!credentials)throw Error('First time? Click Create operator account.');await login();await activate();});};
+$('loginForm').onsubmit=e=>{e.preventDefault();run(async()=>{const t=titleId();disconnect();credentials=getSaved(t);if(!credentials)throw Error('First time? Click Create operator account.');await login();await activate();});};
 $('setup').onclick=()=>run(async()=>{const t=titleId();if(getSaved(t))throw Error('An operator login is already saved for this title. Click Connect.');if(!confirm('Create one dedicated operator account in your own title? Its generated login is saved on this browser.'))return;disconnect();credentials={title:t,username:'ssop'+randomHex(8),password:randomHex(32)+'Aa!'};localStorage.setItem(storageKey(t),JSON.stringify(credentials));try{setAuth(await api(t,'RegisterPlayFabUser',{TitleId:t,Username:credentials.username,Password:credentials.password,RequireBothUsernameAndEmail:false}));}catch(e){log('Registration not confirmed. Try Connect if the account was created. If registration was rejected, check your title settings and forget the saved login before retrying.');throw e;}await activate();});
 $('forget').onclick=()=>run(async()=>{const t=titleId();if(!confirm('Forget this browser login? You may lose access to the operator account. Remove its ID from the CloudScript allowlist if retiring it.'))return;disconnect();localStorage.removeItem(storageKey(t));log('Saved login removed from this browser.');});
 $('title').oninput=()=>{if(auth&&$('title').value.trim().toUpperCase()!==auth.title)disconnect();};
@@ -68,4 +79,12 @@ $('generateScript').onclick=()=>run(async()=>{
  const blob=new Blob([updated],{type:'text/javascript;charset=utf-8'}),url=URL.createObjectURL(blob), a=document.createElement('a');
  a.href=url;a.download='cloudscript-updated.js';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
  log('Generated CloudScript for '+id+'. Review and upload it in PlayFab Game Manager; no live revision changed.');
+});
+
+$('generateAddon').onclick=()=>run(async()=>{
+ if(!auth)throw Error('Connect to PlayFab first');
+ if(!confirm('Download a configured ADD-ON only? Append it to your existing live script locally. Do not upload it as a replacement revision or append it if SS handlers already exist.'))return;
+ const updated=buildUpdatedScript('',auth.id,$('setupCatalog').value.trim());
+ const blob=new Blob([updated],{type:'text/javascript;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='ss-cloudscript-addon.js';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+ log('Downloaded configured add-on only. Existing CloudScript source was not requested or sent.');
 });
