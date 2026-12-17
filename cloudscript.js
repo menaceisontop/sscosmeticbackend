@@ -1,5 +1,5 @@
 // Append to your existing Legacy CloudScript revision. Do not replace game handlers.
-// Configure these two values before publishing. Use a dedicated, password-protected player account.
+// Configure these two values before publishing. Use the dedicated operator PlayFab ID shown by the dashboard.
 var SS_OWNER_IDS = ['REPLACE_WITH_YOUR_PLAYFAB_PLAYER_ID'];
 var SS_CATALOG = 'DLC';
 function ssRequireOwner() {
